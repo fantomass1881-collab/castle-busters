@@ -14,7 +14,7 @@ const GRAV = 900;
 const MAX_SPEED = 1350;
 const TURN_TIME = 30;
 const MAX_ROUNDS = 24;
-const SQUAD_MAX = 4;
+const SQUAD_MAX = 8;
 const MOVE_RANGE = 130;   // насколько далеко замок может отъехать от базы
 const FUEL = 90;          // топливо на ход (пиксели мира)
 const DRIVE_SPEED = 130;
@@ -49,6 +49,91 @@ const WEAPONS = {
   shield:  { id:'shield', name:'Щит', short:'ЩТ', desc:'Купол над вашим замком поглощает 220 урона на 3 хода.', cost:200, color:'#4dff9a', shieldHp:220, self:true, proj:'shield' },
 };
 const WEAPON_ORDER = ['cluster', 'rocket', 'laser', 'freeze', 'shield'];
+const FIRE_MODES = ['arc', 'mortar', 'quake'];   // arc — по умолчанию (рогатка), mortar — миномёт, quake — прямая
+let fireMode = 'arc';
+// Авто-прицел: по доступным юнитам выбираем лучший выстрел в лобовой модели
+function autoAim() {
+  if (!B || B.turn !== 'me' || B.phase !== 'aim' || !B.sel) return;
+  const u = B.sel, foeSide = 'foe', cs = B.castles[foeSide];
+  const U = B.armed ? WEAPONS[B.armed] : UNITS[u.kind];
+  const shots = U.shots || 1;
+  const targets = aliveUnits(foeSide).map((v) => ({ x: v.x, y: v.y - 18, unit: true }));
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (cs.grid[r][c]) targets.push({ x: cellX(cs, c) + S / 2, y: cellY(cs, r) + S / 2, unit: false });
+  const sx = u.x, sy = u.y - 26;
+  let best = null;
+  for (const t of targets) {
+    for (let pw = 0.25; pw <= 1.0001; pw += 0.03) {
+      for (let ad = -80; ad <= 80; ad += 2) {
+        const a = Math.PI - (ad * Math.PI) / 180;
+        const sp = MAX_SPEED * pw * (U.speed || 1);
+        const hit = simulate(sx, sy, Math.cos(a) * sp, -Math.sin(a) * sp, U.grav ?? 1, 'foe', !!U.pierce);
+        if (!hit) continue;
+        if (hit.unit) { const d = Math.hypot(hit.x - t.x, hit.y - t.y); if (!best || d < best.d) best = { d, angle: a, power: pw }; }
+      }
+    }
+  }
+  if (best) { B.aim = { angle: best.angle, power: best.power }; toast('Авто-прицел: ' + Math.round(best.d) + 'м'); }
+}
+// Миномёт: большой угол (не менее ~45°) и перелёт — хорош за холм
+const mortarMod = (angle, power) => {
+  const base = Math.PI / 2; // вертикально вверх
+  const spread = Math.PI / 5;
+  let a = base + (angle - base) * 0.35;
+  a = clamp(a, base - spread, base + spread);
+  return { angle: a, power: clamp(power, 0.85, 1) };
+};
+// Наборы: «Подарочные» открываются бесплатно (разовый таймер/награда),
+// «Премиум» покупаются за звёзды. Содержимое: золото/дерево/оружие/звёзды.
+const DAILY_KEYS = ['daily_gift', 'daily_premium'];
+const SETS = {
+  starter: { id: 'starter', name: 'Стартовый набор', type: 'gift', free: true, cost: 0, once: true,
+    desc: 'Бесплатный набор новичка: дерево и первое снаряжение.',
+    give: { wood: 400, gold: 150, arsenal: { cluster: 1, freeze: 1 } } },
+  daily_gift: { id: 'daily_gift', name: 'Ежедневный подарок', type: 'gift', free: true, cost: 0, daily: true,
+    desc: 'Каждый день один раз — бесплатно.',
+    give: { gold: 250, wood: 300, arsenal: (Math.random() < 0.5 ? { rocket: 1 } : { shield: 1 }) } },
+  daily_premium: { id: 'daily_premium', name: 'Звёздное пополнение', type: 'gift', cost: 20, daily: true,
+    desc: 'Раз в день: неоновая скидка на оружие.',
+    give: { gold: 500, wood: 800, stars: 0, arsenal: { laser: 1, rocket: 1 } } },
+  knight: { id: 'knight', name: 'Рыцарский набор', type: 'premium', cost: 35,
+    desc: 'Сталь и золото для крепкого замка.',
+    give: { gold: 700, wood: 1200, arsenal: { cluster: 2, freeze: 1 } } },
+  royal: { id: 'royal', name: 'Королевский набор', type: 'premium', cost: 80,
+    desc: 'Неон, оружие и немного звёзд.',
+    give: { gold: 2000, wood: 3200, stars: 15, arsenal: { rocket: 2, laser: 1, shield: 1 } } },
+  legion: { id: 'legion', name: 'Легион', type: 'premium', cost: 150,
+    desc: 'Топовый набор: максимум дерева, золота и мощное оружие.',
+    give: { gold: 6000, wood: 9000, stars: 40, arsenal: { cluster: 3, rocket: 3, laser: 2, freeze: 2, shield: 2 } } },
+};
+// Платёжный шлюз: здесь заглушка-конструктор. Чтобы покупать наборы за
+// реальные деньги, привяжите сюда Telegram WebApp `openInvoice`/сторонний ПС.
+const purchasePremium = (id) => {
+  const s = SETS[id]; if (!s) return false;
+  if (s.type !== 'premium') return false;
+  if ((save.stars || 0) < (s.cost || 0)) { toast('Не хватает звёзд'); return false; }
+  save.stars -= s.cost; applySet(s); writeSave(); return true;
+};
+function applySet(s) {
+  const g = s.give || {};
+  save.gold += g.gold || 0; save.wood += g.wood || 0; save.stars += g.stars || 0;
+  for (const k in (g.arsenal || {})) save.arsenal[k] = (save.arsenal[k] || 0) + g.arsenal[k];
+}
+function canOpenDaily(id) {
+  const last = save.rewards[id] || 0;
+  return Date.now() - last >= 86400000;
+}
+// Подарочные наборы: одноразовые — выдаём сразу по открытию; ежедневные таймером.
+function openGiftSet(id) {
+  const s = SETS[id]; if (!s || (s.type !== 'gift' && !s.free)) return false;
+  if (s.daily && !canOpenDaily(id)) { toast('Этот подарок уже получен. Загляните завтра.'); return false; }
+  if (s.cost > 0) { if ((save.stars || 0) < s.cost) { toast('Не хватает звёзд'); return false; } save.stars -= s.cost; }
+  if (s.once && !save.owned.includes(id)) save.owned.push(id);
+  save.rewards[id] = Date.now();
+  applySet(s); writeSave();
+  Sfx.init(); Sfx.heal();
+  toast(`Открыт набор: ${s.name}!`);
+  return true;
+}
 let UNITS = JSON.parse(JSON.stringify(DEFAULT_UNITS));
 const UNIT_ORDER = ['wrecker', 'bomber', 'napalmer', 'scout', 'fairy', 'crow', 'sniper', 'storm'];
 
@@ -98,10 +183,13 @@ const FOE_LAYOUTS = [
 ];
 const FOE_NAMES = ['AbriSupremacy', 'Swiftspeed', 'NeonWitch', 'КиберЛис', 'HaloBreaker', 'Mira_X', 'ТёмныйРыцарь', 'GasMaskQueen', 'Volt', 'Ночная_Сова'];
 const ARENAS = [
-  { cups: 0,    name: 'Арена 1 · Неоновые холмы' },
-  { cups: 300,  name: 'Арена 2 · Фиолетовый лес' },
-  { cups: 700,  name: 'Арена 3 · Город-призрак' },
-  { cups: 1200, name: 'Арена 4 · Ореол' },
+  { cups: 0,    name: 'Бронза · Пески' },
+  { cups: 200,  name: 'Серебро · Фиолетовый лес' },
+  { cups: 450,  name: 'Золото · Нагорье' },
+  { cups: 750,  name: 'Платина · Город-призрак' },
+  { cups: 1100, name: 'Алмаз · Ореол' },
+  { cups: 1500, name: 'Мастер · Рубиновая бездна' },
+  { cups: 2000, name: 'Clash Colosseum' },
 ];
 
 /* =====================================================================
@@ -137,9 +225,11 @@ function toast(msg) {
    ===================================================================== */
 const SAVE_KEY = 'cb_save_v2';
 function defaultSave() {
-  return { gold: 500, wood: 800, cups: 0, layout: deep(LAYOUT_DEFAULT), squad: ['wrecker', 'bomber', 'scout', 'fairy'],
+  return { gold: 500, wood: 800, cups: 0, stars: 0, layout: deep(LAYOUT_DEFAULT), squad: ['wrecker', 'bomber', 'scout', 'fairy'],
     levels: { wrecker: 1, bomber: 1, napalmer: 1, scout: 1, fairy: 1, crow: 1, sniper: 1, storm: 1 }, sound: true, wins: 0, games: 0, seenHelp: false,
-    arsenal: { cluster: 2, rocket: 2, laser: 1, freeze: 1, shield: 1 } };
+    arsenal: { cluster: 2, rocket: 2, laser: 1, freeze: 1, shield: 1 },
+    owned: ['starter'], rewards: {}, best: 0, streak: 0, lastDaily: 0, tournamentBest: 0, tournamentWins: 0, armor: 0, reinforce: 0,
+    season: 1, seasonCups: 0, seasonStart: 0 };
 }
 let save = defaultSave();
 function loadSave() {
@@ -150,6 +240,17 @@ function loadSave() {
       save = Object.assign(d, o);
       save.levels = Object.assign(defaultSave().levels, o.levels || {});
       save.arsenal = Object.assign({ cluster: 0, rocket: 0, laser: 0, freeze: 0, shield: 0 }, o.arsenal || defaultSave().arsenal);
+      save.owned = Array.isArray(o.owned) ? o.owned : ['starter'];
+      save.rewards = o.rewards || {};
+      if (typeof o.stars !== 'number') save.stars = 0;
+      if (isNaN(save.best) || save.best === undefined) save.best = 0;
+      if (isNaN(save.streak) || save.streak === undefined) save.streak = 0;
+      if (isNaN(save.tournamentBest) || save.tournamentBest === undefined) save.tournamentBest = 0;
+      if (isNaN(save.tournamentWins) || save.tournamentWins === undefined) save.tournamentWins = 0;
+      if (typeof save.armor !== 'number' || isNaN(save.armor)) save.armor = 0;
+      if (typeof save.reinforce !== 'number' || isNaN(save.reinforce)) save.reinforce = 0;
+      if (typeof save.season !== 'number' || isNaN(save.season)) save.season = 1;
+      if (typeof save.seasonCups !== 'number' || isNaN(save.seasonCups)) save.seasonCups = 0;
     }
   } catch (e) { /* хранилище недоступно — играем без сохранения */ }
 }
@@ -205,15 +306,30 @@ function drawUnitFigure(ctx, kind, side, x, y, scale = 1, opts = {}) {
   const bob = Math.sin(t * 3 + (opts.seed || 0)) * 1.2;
   ctx.translate(0, bob);
   // тень
-  ctx.fillStyle = 'rgba(0,0,0,.35)';
-  ctx.beginPath(); ctx.ellipse(0, 0, 13, 3.5, 0, 0, Math.PI * 2); ctx.fill();
-  // тело / плащ
-  ctx.fillStyle = '#1a1230';
+  ctx.fillStyle = 'rgba(0,0,0,.45)';
+  ctx.beginPath(); ctx.ellipse(0, 0, 14, 4.2, 0, 0, Math.PI * 2); ctx.fill();
+  // свечение вокруг тела по цвету класса
+  ctx.save();
+  ctx.shadowColor = u.color; ctx.shadowBlur = 14;
+  ctx.strokeStyle = u.color; ctx.globalAlpha = 0.55; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(0, -8, 15, 22, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  // тело / плащ (градиент)
+  const bodyGrad = ctx.createLinearGradient(0, -22, 0, 2);
+  bodyGrad.addColorStop(0, '#26204a'); bodyGrad.addColorStop(1, '#140d28');
+  ctx.fillStyle = bodyGrad;
   ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(-12, -18, 0, -20); ctx.quadraticCurveTo(12, -18, 11, 0); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = u.color; ctx.lineWidth = 2; ctx.stroke();
+  // плащ сзади (развивается)
+  ctx.fillStyle = 'rgba(255,255,255,.06)';
+  ctx.beginPath(); ctx.moveTo(-11, -2); ctx.quadraticCurveTo(-16, -8 + Math.sin(t * 5 + (opts.seed || 0)) * 2, -10, -2); ctx.closePath(); ctx.fill();
   // голова
-  ctx.fillStyle = '#e9d9f5';
+  const headGrad = ctx.createLinearGradient(0, -34, 0, -16);
+  headGrad.addColorStop(0, '#f5e9ff'); headGrad.addColorStop(1, '#cbb0e2');
+  ctx.fillStyle = headGrad;
   ctx.beginPath(); ctx.arc(0, -27, 9.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 1; ctx.stroke();
   // волосы (пастельные, как у героини)
   ctx.fillStyle = kind === 'fairy' ? '#d9b8ff' : kind === 'crow' ? '#2b2b45' : kind === 'sniper' ? '#f4e3a1' : kind === 'storm' ? '#a9f2ff' : '#9d93b8';
   ctx.beginPath(); ctx.arc(0, -29, 10.5, Math.PI * 1.02, Math.PI * 1.98); ctx.fill();
@@ -224,8 +340,11 @@ function drawUnitFigure(ctx, kind, side, x, y, scale = 1, opts = {}) {
   ctx.fillStyle = '#6d6788';
   ctx.beginPath(); ctx.arc(8.5, -21.5, 2.6, 0, Math.PI * 2); ctx.fill();
   // светящийся глаз-крест
+  ctx.save();
+  ctx.shadowColor = eye; ctx.shadowBlur = 6;
   ctx.strokeStyle = eye; ctx.lineWidth = 1.8;
   ctx.beginPath(); ctx.moveTo(1, -32); ctx.lineTo(5, -28); ctx.moveTo(5, -32); ctx.lineTo(1, -28); ctx.stroke();
+  ctx.restore();
   // аксессуар класса
   ctx.lineWidth = 2;
   switch (kind) {
@@ -295,14 +414,152 @@ function show(id) {
   if (id === 'build') renderBuild();
   if (id === 'squad') { squadSwap = null; renderSquad(); }
   if (id === 'arsenal') renderArsenal();
+  if (id === 'shop') renderShop();
+  if (id === 'leaders') renderLeaders();
+  if (id === 'tournament') renderTournament();
+  if (id === 'forge') renderForge();
+}
+
+/* ---------- Турнир ---------- */
+const TOURNEY_STAGES = 5;      // побед в турнире
+const TOURNEY_ENTRY = 8;       // входных звезд
+let tournament = null;         // { win, max } активный забег
+
+function renderTournament() {
+  renderRes();
+  const best = save.tournamentBest || 0;
+  $('tBest').textContent = best + ' / ' + TOURNEY_STAGES;
+  document.querySelectorAll('.vStars').forEach((e) => (e.textContent = save.stars || 0));
+  const btn = $('btnTourneyStart'); if (!btn) return;
+  if (tournament) {
+    btn.textContent = `Продолжить (побед ${tournament.win}/${TOURNEY_STAGES})`;
+    btn.dataset.act = 'continue';
+  } else {
+    btn.textContent = (save.stars || 0) < TOURNEY_ENTRY ? `Нужно ${TOURNEY_ENTRY} ★` : `Начать турнир · ${TOURNEY_ENTRY} ★`;
+    btn.dataset.act = 'start';
+  }
+  btn.disabled = !tournament && (save.stars || 0) < TOURNEY_ENTRY;
+  const note = $('tInfo'); if (note) note.textContent = tournament
+    ? `Бой ${tournament.win + 1} из ${TOURNEY_STAGES}. Продолжайте побеждать!`
+    : `Сыграйте ${TOURNEY_STAGES} побед подряд за награду. Поражение прерывает серию. Вход — ${TOURNEY_ENTRY} звёзд.`;
+}
+function startTournament() {
+  if ((save.stars || 0) < TOURNEY_ENTRY) { toast('Не хватает звёзд'); return; }
+  save.stars -= TOURNEY_ENTRY; tournament = { win: 0 }; writeSave();
+  toast('Турнир начался! Побеждайте в 5 боях.'); prepSlot = Math.min(prepSlot, save.squad.length); renderPrep(); $('prepModal').classList.add('on');
+}
+// Кнопка «В бой» из предбоевой разметки вызывает эту функцию; турнир уходит в спец-режим
+function beginPreppedBattle() {
+  if (tournament) startTournamentBattle();
+  else startBattle();
+}
+function startTournamentBattle() {
+  // Победы в забеге повышают кубки соперника (силу ИИ)
+  const tWin = tournament ? tournament.win : 0;
+  const virtualCups = Math.max(save.cups, 300 + tWin * 400);
+  startBattle(virtualCups);
+}
+
+/* ---------- Таблица лидеров ---------- */
+// Локальный рейтинг (localStorage). Через Telegram могут присылаться чужие результаты
+// (sendData от бота) — они мержатся по имени. Для полноценного общего рейтинга нужен бэкенд.
+const LEADERS_KEY = 'cb_leaders_v1';
+let leaders = [];
+function loadLeaders() { try { leaders = JSON.parse(localStorage.getItem(LEADERS_KEY) || '[]'); } catch (e) { leaders = []; } }
+function saveLeaders() { try { localStorage.setItem(LEADERS_KEY, JSON.stringify(leaders)); } catch (e) {} }
+function recordLeader(entry) {
+  if (!entry || typeof entry.cups !== 'number') return;
+  const cur = leaders.find((x) => x.id === entry.id);
+  if (cur) { if (entry.cups > cur.cups) { cur.cups = entry.cups; cur.stars = entry.stars || cur.stars; cur.win = entry.win || cur.win; } }
+  else leaders.push({ id: entry.id, name: entry.name, cups: entry.cups, stars: entry.stars || 0, win: entry.win || 0, ts: Date.now() });
+  leaders.sort((a, b) => b.cups - a.cups);
+  leaders = leaders.slice(0, 20);
+  saveLeaders();
+}
+function currentLeaderEntry() {
+  return { id: playerTelegramId() || 'local', name: playerName(), cups: save.cups, stars: save.stars || 0, win: save.wins || 0,
+    season: save.season || 1, sCups: save.seasonCups || 0 };
+}
+function leagueOf(c) { return arenaFor(c).name; }
+function renderLeaders() {
+  renderRes();
+  recordLeader(currentLeaderEntry());   // держим себя в списке актуальным
+  const list = $('leadersList'); if (!list) return; list.innerHTML = '';
+  const myId = playerTelegramId();
+  // сезонная привязка: общий рейтинг по кубкам, с меткой сезона
+  const head = document.createElement('div');
+  head.className = 'lead-sea';
+  head.innerHTML = `<span>Сезон ${save.season||1} · ${leagueOf(save.cups)} · сезонных кубков: <b>${save.seasonCups||0}</b></span>`;
+  list.appendChild(head);
+  const data = [...leaders].sort((a, b) => b.cups - a.cups).slice(0, 20);
+  if (!data.length) list.innerHTML = '<p class="res-sub">Пока пусто. Сыграйте первый бой!</p>';
+  for (let i = 0; i < data.length; i++) {
+    const e = data[i], me = e.id === myId && myId;
+    const el = document.createElement('div');
+    el.className = 'lead' + (me ? ' me' : '');
+    el.innerHTML = `<span class="rk">${i + 1}</span><span class="ln">${e.name}</span>
+      <span class="lc"><span class="ico ico-cup"></span>${e.cups}</span>
+      <span class="ls"><span class="ico ico-star"></span>${e.stars||0}</span>
+      <span class="lw">${e.win||0}🏆</span>`;
+    list.appendChild(el);
+  }
+}
+function playerTelegramId() {
+  try { const u = window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe && Telegram.WebApp.initDataUnsafe.user; return u && u.id ? String(u.id) : null; } catch (e) { return null; }
+}
+// Функция для бота: принять чужой результат рейтинга
+window.cbImportLeader = function (e) { recordLeader(typeof e === 'string' ? JSON.parse(e) : e); renderLeaders(); };
+
+/* ---------- Магазин наборов ---------- */
+function setState(id) {
+  const s = SETS[id];
+  if (!s) return 'locked';
+  if (s.daily) return canOpenDaily(id) ? 'ready' : 'done';
+  if (s.once) return save.owned.includes(id) ? 'done' : 'ready';
+  return 'premium';
+}
+function renderShop() {
+  renderRes();
+  const wrap = $('shopList'); if (!wrap) return; wrap.innerHTML = '';
+  document.querySelectorAll('.vStars').forEach((e) => (e.textContent = save.stars || 0));
+  const nGift = Object.values(SETS).filter((x) => x.type === 'gift' || x.free).length;
+  const maxW = Math.min(window.innerWidth, 720) - 28;
+  const cols = Math.max(1, Math.floor(maxW / 230));
+  wrap.style.gridTemplateColumns = `repeat(${cols},1fr)`;
+  for (const id in SETS) {
+    const s = SETS[id], state = setState(id);
+    const owns = s.type === 'gift';
+    const price = s.cost ? `<span class="ico ico-star"></span> ${s.cost}` : 'БЕСПЛАТНО';
+    const el = document.createElement('div');
+    el.className = `set s${s.type} ${state}`;
+    const contents = [];
+    if (s.give.gold) contents.push(`<span class="res sm"><span class="ico ico-gold"></span>${s.give.gold}</span>`);
+    if (s.give.wood) contents.push(`<span class="res sm"><span class="ico ico-wood"></span>${s.give.wood}</span>`);
+    if (s.give.stars) contents.push(`<span class="res sm"><span class="ico ico-star"></span>${s.give.stars}</span>`);
+    if (s.give.arsenal) for (const a in s.give.arsenal) contents.push(`<span class="res sm">${WEAPONS[a].short} ×${s.give.arsenal[a]}</span>`);
+    let btn;
+    if (state === 'done') btn = `<button class="btn btn-ghost" disabled>Получен</button>`;
+    else if (s.type !== 'premium') btn = `<button class="btn btn-primary" data-a="gift">Открыть</button>`;
+    else btn = `<button class="btn btn-primary" data-a="buy">Купить · ${price}</button>`;
+    el.innerHTML = `<div class="set-head"><span class="type">${s.type === 'gift' ? 'Подарочный' : 'Премиум'}</span><h4>${s.name}</h4>` +
+      `<p>${s.desc}</p><div class="set-content">${contents.join('') || '<i>—</i>'}</div><div class="set-buy">${btn}</div></div>`;
+    wrap.appendChild(el);
+    const b = el.querySelector('[data-a]');
+    if (b) b.onclick = () => {
+      if (state === 'premium') { if (purchasePremium(id)) renderShop(); }
+      else if (openGiftSet(id)) renderShop();
+    };
+  }
 }
 function arenaFor(cups) { let a = ARENAS[0]; for (const x of ARENAS) if (cups >= x.cups) a = x; return a; }
 function renderRes() {
-  $('mGold').textContent = save.gold; $('mWood').textContent = save.wood; $('mCups').textContent = save.cups;
+  $('mGold').textContent = save.gold; $('mWood').textContent = save.wood; $('mCups').textContent = save.cups; $('mStars').textContent = save.stars || 0;
   document.querySelectorAll('.vGold').forEach((e) => (e.textContent = save.gold));
   document.querySelectorAll('.vWood').forEach((e) => (e.textContent = save.wood));
+  const ts = $('mStreak'); if (ts) ts.textContent = (save.streak || 0) + '🔥';
+  const tb = $('mBest'); if (tb) tb.textContent = (save.best || 0) + ' кубков';
 }
-function renderMenu() { renderRes(); $('mArena').textContent = arenaFor(save.cups).name; }
+function renderMenu() { renderRes(); const a = arenaFor(save.cups); $('mArena').textContent = a.name; const af = $('mNextArena'); if (af) { const nx = ARENAS.find((x) => x.cups > save.cups); af.textContent = nx ? 'До «' + nx.name + '» осталось ' + (nx.cups - save.cups) + ' кубков' : 'Высшая лига достигнута'; } }
 
 function unitSlots(layout) {
   // пустая клетка, под которой блок (или низ замка — шасси)
@@ -341,6 +598,12 @@ function renderBuild() {
   }
   const need = Math.min(SQUAD_MAX, save.squad.length);
   $('buildInfo').textContent = `Мест для юнитов: ${slots.length}. ` + (slots.length < need ? `Нужно минимум ${need} — освободите клетки над блоками.` : 'Отряд помещается.');
+  const armorEl = $('armorLevel'); if (armorEl) armorEl.textContent = (save.armor * 100) + '%';
+  const armorBtn = $('btnArmor'); if (armorBtn) {
+    const lvl = save.armor, cost = 300 * (lvl * 10 + 1);
+    armorBtn.textContent = `Броня замка ${Math.round(lvl*100)}% · Улучшить за ${cost} золота`;
+    armorBtn.dataset.cost = cost;
+  }
 }
 function buildClick(r, c) {
   const t = save.layout[r][c];
@@ -371,6 +634,53 @@ function unitStat(kind, lvl) {
 }
 const upCost = (lvl) => 120 * lvl;
 let squadSwap = null; // id юнита, который хотим поставить вместо кого-то
+
+/* ---------- Кузница (Forge): прокачка юнитов и укрепление замка ---------- */
+function forgeUpCost(lvl) { return 120 * lvl; }   // золото за уровень юнита
+function forgeChargeUnit(id) {
+  const u = UNITS[id], lvl = save.levels[id] || 1;
+  if (lvl >= 10) { toast('Максимальный уровень'); return; }
+  const cost = forgeUpCost(lvl);
+  if (save.gold < cost) { toast(`Не хватает золота (нужно ${cost})`); return; }
+  save.gold -= cost; save.levels[id] = lvl + 1; writeSave(); Sfx.init(); Sfx.heal(); renderForge();
+}
+// Укрепление замка: два направления — броня (поглощение урона) и прочность блока (+HP)
+function forgeArmorCost() { return 400 * (Math.floor(save.armor * 20) + 1); }
+function forgeArmorUp() {
+  if (save.armor >= 0.6) { toast('Максимальная броня замка'); return; }
+  const cost = forgeArmorCost();
+  if (save.gold < cost) { toast(`Не хватает золота (нужно ${cost})`); return; }
+  save.gold -= cost; save.armor = Math.round((save.armor + 0.05) * 100) / 100; writeSave(); Sfx.init(); Sfx.heal(); renderForge();
+}
+function forgeReinforceCost() { return 150 * ((save.reinforce || 0) + 1); }
+function forgeReinforceUp() {
+  const lvl = save.reinforce || 0;
+  if (lvl >= 10) { toast('Максимальное укрепление'); return; }
+  const cost = forgeReinforceCost();
+  if (save.gold < cost) { toast(`Не хватает золота (нужно ${cost})`); return; }
+  save.gold -= cost; save.reinforce = lvl + 1; writeSave(); Sfx.init(); Sfx.heal(); renderForge();
+  toast('Замок укреплён: прочность блоков +5%');
+}
+function reinforceMult() { return 1 + 0.05 * (save.reinforce || 0); } // множитель HP блоков в бою
+function renderForge() {
+  renderRes();
+  const arm = $('forgeArmor'); if (arm) { arm.textContent = Math.round(save.armor * 100) + '%'; arm.parentNode.parentNode.querySelector('.forge-cost').textContent = forgeArmorCost(); }
+  const rn = $('forgeReinf'); if (rn) rn.textContent = (save.reinforce || 0) + '/10';
+  const list = $('forgeUnits'); if (!list) return; list.innerHTML = '';
+  for (const id of UNIT_ORDER) {
+    const u = UNITS[id], lvl = save.levels[id] || 1, st = unitStat(id, lvl), cost = forgeUpCost(lvl);
+    const el = document.createElement('div');
+    el.className = 'fc';
+    el.innerHTML = `<canvas></canvas><div class="meta"><span class="tier">${u.tier}</span><h4>${u.name}</h4>
+      <span class="role">${u.role} · ур. ${lvl}</span>
+      <div class="stats"><span>HP <b>${st.hp}</b></span><span>Урон <b>${st.unitDmg}</b></span></div></div>
+      <button class="btn btn-ghost" data-a="up" ${lvl>=10?'disabled':''}>Улучшить · ${cost} золота</button>`;
+    list.appendChild(el);
+    unitPortrait(el.querySelector('canvas'), id);
+    el.querySelector('[data-a=up]').onclick = () => forgeChargeUnit(id);
+  }
+}
+
 function squadToggle(id) {
   const sel = save.squad.includes(id);
   if (sel) {
@@ -505,11 +815,13 @@ let B = null; // состояние боя
 
 function makeCastle(side, layout) {
   const grid = [];
+  const mult = side === 'me' ? reinforceMult() : 1;
   for (let r = 0; r < ROWS; r++) {
     grid.push([]);
     for (let c = 0; c < COLS; c++) {
       const t = side === 'me' ? layout[r][c] : layout[r][COLS - 1 - c];
-      grid[r].push(t ? { t, hp: BLOCK[t].hp, max: BLOCK[t].hp, flash: 0 } : null);
+      const maxHp = t ? Math.round(BLOCK[t].hp * mult) : 0;
+      grid[r].push(t ? { t, hp: maxHp, max: maxHp, flash: 0 } : null);
     }
   }
   const x0 = CASTLE_X[side] - (COLS * S) / 2;
@@ -538,15 +850,15 @@ function makeUnits(side, kinds, layout, levels) {
   return out;
 }
 
-function startBattle() {
+function startBattle(cupsOverride) {
   Sfx.init();
-  const cups = save.cups;
+  const cups = typeof cupsOverride === 'number' ? cupsOverride : save.cups;
   const tierBoost = clamp(cups / 1500, 0, 0.8);
   const foeLayout = deep(pick(FOE_LAYOUTS)).map((row) => row.map((v) => {
     if (!v) return 0; const roll = Math.random();
     return roll < tierBoost * 0.35 ? 3 : roll < tierBoost ? 2 : v;
   }));
-  const foeKinds = [...UNIT_ORDER].sort(() => Math.random() - 0.5).slice(0, 4);
+  const foeKinds = [...UNIT_ORDER].sort(() => Math.random() - 0.5).slice(0, Math.min(SQUAD_MAX, Math.max(4, 2 + Math.floor(save.cups / 300))));
   const foeLvl = Math.max(1, Math.min(10, Math.round(1 + cups / 250 + rand(-0.5, 0.5))));
   const foeLevels = {}; UNIT_ORDER.forEach((k) => (foeLevels[k] = foeLvl));
   const foeArsenal = {}; WEAPON_ORDER.forEach((k) => (foeArsenal[k] = 0));
@@ -635,6 +947,8 @@ function recalcIntegrity() {
 
 function damageBlock(cs, r, c, dmg) {
   const b = cs.grid[r][c]; if (!b) return false;
+  // броня замка игрока поглощает часть урона по его блокам
+  if (cs.side === 'me' && save.armor > 0 && dmg > 0) { dmg = Math.max(1, Math.round(dmg * (1 - save.armor))); }
   b.hp -= dmg; b.flash = 0.25;
   if (cs.side === 'foe') B.dmgDealt += Math.min(dmg, b.hp + dmg);
   if (b.hp <= 0) {
@@ -686,13 +1000,17 @@ function mkProj(x, y, vx, vy, def, st, side, kind) {
 }
 function launch(unit, angle, power, weapon) {
   const { def, st } = shotDef(unit, weapon);
+  let grav = def.grav ?? 1;
+  if (fireMode === 'quake' && grav > 0.05) grav = grav * 0.28; // почти прямой бросок
   const sp = MAX_SPEED * power * (def.speed || 1);
   const shots = def.shots || 1;
   const sx = unit.x, sy = unit.y - 26;
   for (let i = 0; i < shots; i++) {
     const a = angle + (shots > 1 ? (i - 1) * 0.035 : 0);
     const s = sp * (shots > 1 ? 1 - i * 0.03 : 1);
-    B.queue.push({ delay: i * 0.22, p: mkProj(sx, sy, Math.cos(a) * s, -Math.sin(a) * s, def, st, unit.side, unit.kind) });
+    const p = mkProj(sx, sy, Math.cos(a) * s, -Math.sin(a) * s, def, st, unit.side, unit.kind);
+    p.grav = grav;
+    B.queue.push({ delay: i * 0.22, p });
   }
   if (!weapon) unit.cd = def.cooldown;
   buildUnitBar();
@@ -918,14 +1236,36 @@ function finish(result, reason) {
   const cupsD = win ? 30 + Math.round(rand(0, 6)) : -Math.min(save.cups, 15);
   const gold = win ? 150 + Math.round(B.dmgDealt / 10) : 40 + Math.round(B.dmgDealt / 25);
   const wood = win ? 220 : 90;
-  save.cups += cupsD; save.gold += gold; save.wood += wood; save.games++; if (win) save.wins++;
+  const starsD = win ? 2 + Math.floor(Math.random() * 3) : Math.random() < 0.3 ? 1 : 0;
+  save.cups += cupsD; save.gold += gold; save.wood += wood; save.stars = (save.stars || 0) + starsD; save.games++; if (win) save.wins++;
+  save.seasonCups = Math.max(0, (save.seasonCups || 0) + cupsD);
+  // серия побед и рекорд
+  save.streak = win ? (save.streak || 0) + 1 : 0;
+  if (save.cups > save.best) save.best = save.cups;
+  recordLeader(currentLeaderEntry());
+  // Турнирный забег
+  let tourneyFinished = null;
+  if (tournament) {
+    if (win) {
+      tournament.win++;
+      if (tournament.win >= TOURNEY_STAGES) {
+        tourneyFinished = true;
+        save.stars = (save.stars || 0) + 30;          // награда за турнир
+        save.tournamentBest = TOURNEY_STAGES;
+        tournament = null;
+      } else save.tournamentBest = Math.max(save.tournamentBest || 0, tournament.win);
+    } else {
+      tournament = null;                               // поражение обрывает серию
+    }
+  }
   writeSave();
   setTimeout(() => {
     $('rTitle').textContent = win ? 'ПОБЕДА' : 'ПОРАЖЕНИЕ';
     $('rTitle').classList.toggle('lose', !win);
-    $('rSub').textContent = reason;
+    $('rSub').textContent = tourneyFinished ? '🏆 ТУРНИР ПРОЙДЕН! +30 ★' : (tournament ? `Турнир: побед ${tournament.win}/${TOURNEY_STAGES}` : reason);
     $('rRewards').innerHTML = `<div class="res"><span class="ico ico-cup"></span><b>${cupsD >= 0 ? '+' : ''}${cupsD}</b></div>
-      <div class="res"><span class="ico ico-gold"></span><b>+${gold}</b></div><div class="res"><span class="ico ico-wood"></span><b>+${wood}</b></div>`;
+      <div class="res"><span class="ico ico-gold"></span><b>+${gold}</b></div><div class="res"><span class="ico ico-wood"></span><b>+${wood}</b></div>
+      ${tourneyFinished ? `<div class="res"><span class="ico ico-star"></span><b>+30</b></div>` : (starsD ? `<div class="res"><span class="ico ico-star"></span><b>+${starsD}</b></div>` : '')}`;
     $('resultModal').classList.add('on');
   }, 1100);
   try { if (window.Telegram && Telegram.WebApp && Telegram.WebApp.HapticFeedback) Telegram.WebApp.HapticFeedback.notificationOccurred(win ? 'success' : 'error'); } catch (e) {}
@@ -1036,7 +1376,12 @@ function updateAim() {
   const len = Math.hypot(dx, dy);
   const full = Math.min(cw, ch) * 0.38;
   const power = clamp(len / full, 0, 1);
-  const angle = Math.atan2(-dy, dx);
+  let angle = Math.atan2(-dy, dx);
+  if (fireMode === 'mortar') { const m = mortarMod(angle, power); angle = m.angle; power = m.power; }
+  else if (fireMode === 'quake') {
+    // почти прямая: сильно снижаем гравитацию стрельбы
+    B.quakeBoost = B.quakeBoost || 0;
+  }
   B.aim = { angle, power };
   let deg = Math.round((angle * 180) / Math.PI);
   $('aPow').textContent = Math.round(power * 100) + '%';
@@ -1637,6 +1982,14 @@ function wireUi() {
     buildMode = b.dataset.mode; $('buildMode').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
   }));
   $('btnResetCastle').onclick = () => { save.layout = deep(LAYOUT_DEFAULT); writeSave(); renderBuild(); toast('Стандартный замок восстановлен'); };
+  const armorBtn = $('btnArmor');
+  if (armorBtn) armorBtn.onclick = () => {
+    const lvl = save.armor, cost = 300 * (lvl * 10 + 1);
+    if (lvl >= 0.6) return toast('Максимальная броня замка');
+    if (save.gold < cost) return toast('Не хватает золота');
+    save.gold -= cost; save.armor = Math.round((lvl + 0.05) * 100) / 100;
+    writeSave(); Sfx.init(); Sfx.heal(); renderBuild(); toast('Броня замка усилена');
+  };
   $('btnAction').onclick = () => {
     if (!B || B.turn !== 'me' || B.phase !== 'aim' || !B.sel) return;
     if (B.armed === 'shield') { save.arsenal.shield = Math.max(0, (save.arsenal.shield || 0) - 1); writeSave(); B.armed = null; return useShield(B.sel); }
@@ -1650,13 +2003,37 @@ function wireUi() {
   };
   hold('btnLeft', -1); hold('btnRight', 1);
   $('btnArsenal').onclick = () => show('arsenal');
-  $('btnPrepGo').onclick = () => { $('prepModal').classList.remove('on'); startBattle(); };
+  $('btnShop').onclick = () => show('shop');
+  $('btnLeaders').onclick = () => show('leaders');
+  $('btnTournament').onclick = () => show('tournament');
+  $('btnForge').onclick = () => show('forge');
+  // Кузница: укрепление замка
+  document.querySelectorAll('#forge [data-a]').forEach((b) => (b.onclick = () => {
+    if (b.dataset.a === 'armor') forgeArmorUp();
+    else if (b.dataset.a === 'reinf') forgeReinforceUp();
+  }));
+  $('btnPrepGo').onclick = () => { $('prepModal').classList.remove('on'); beginPreppedBattle(); };
+  const tt = $('btnTourneyStart');
+  if (tt) tt.onclick = () => {
+    if (!tournament) startTournament();
+    else { $('prepModal').classList.remove('on'); startTournamentBattle(); }
+  };
+  if ($('btnTourneyExit')) $('btnTourneyExit').onclick = () => { tournament = null; writeSave(); renderTournament(); toast('Турнир прерван'); };
   $('btnPrepSquad').onclick = () => { $('prepModal').classList.remove('on'); show('squad'); };
   $('btnSwapCancel').onclick = () => { squadSwap = null; renderSquad(); };
-  $('btnOverview').onclick = () => { if (!B) return; B.overview = !B.overview; $('btnOverview').classList.toggle('on', B.overview); };
+$('btnOverview').onclick = () => { if (!B) return; B.overview = !B.overview; $('btnOverview').classList.toggle('on', B.overview); };
   const syncSound = () => { $('btnSound').classList.toggle('on', save.sound); $('btnSound').textContent = save.sound ? 'Звук' : 'Без звука'; };
   $('btnSound').onclick = () => { save.sound = !save.sound; writeSave(); syncSound(); };
   syncSound();
+  // режимы стрельбы
+  const syncFire = () => {
+    document.querySelectorAll('.fmod').forEach((b) => b.classList.toggle('on', b.dataset.fm === fireMode));
+  };
+  document.querySelectorAll('.fmod[data-fm]').forEach((b) => (b.onclick = () => {
+    if (!B || B.turn !== 'me' || B.phase !== 'aim') return;
+    fireMode = b.dataset.fm; Sfx.init(); Sfx.tick(); syncFire(); toast('Режим: ' + b.textContent);
+  }));
+  $('btnAutoAim').onclick = () => { if (!B || B.turn !== 'me' || B.phase !== 'aim') return; autoAim(); };
   $('btnQuit').onclick = () => { if (B && !B.over) $('confirmModal').classList.add('on'); };
   $('btnQuitYes').onclick = () => { $('confirmModal').classList.remove('on'); if (B && !B.over) finish('lose', 'Вы покинули бой'); };
   $('btnAgain').onclick = () => { $('resultModal').classList.remove('on'); startBattle(); };
@@ -1674,6 +2051,7 @@ async function loadUnits() {
 
 (async function init() {
   loadSave();
+  loadLeaders();
   await loadUnits();
   genScenery();
   resize();

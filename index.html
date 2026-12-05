@@ -17,27 +17,63 @@
   <!-- ===== MENU ===== -->
   <section id="menu" class="screen active">
     <div class="menu-art" aria-hidden="true"></div>
+    <div class="menu-art2" aria-hidden="true"></div>
     <div class="menu-top">
       <div class="res"><span class="ico ico-gold"></span><b id="mGold">0</b></div>
       <div class="res"><span class="ico ico-wood"></span><b id="mWood">0</b></div>
       <div class="res"><span class="ico ico-cup"></span><b id="mCups">0</b></div>
+      <div class="res"><span class="ico ico-star"></span><b id="mStars">0</b></div>
+      <div class="res menu-meta"><span id="mStreak"></span><span id="mBest"></span></div>
     </div>
     <div class="menu-center">
       <div class="logo">
         <span class="logo-1">CASTLE</span>
         <span class="logo-2">BUSTERS</span>
       </div>
-      <p class="tagline">Целься. Стреляй. Разрушай.</p>
-      <div class="arena-chip" id="mArena">Арена 1 · Неоновые холмы</div>
+      <p class="tagline">Реалтайм-осада 1×1</p>
+      <p class="tag-desc">Драфт восьми юнитов, полностью разрушаемые замки и быстрые дуэли, где побеждает тот, кто лучше читает угол атаки.</p>
+      <div class="arena-chip" id="mArena">Бронза · Пески</div>
+      <div class="arena-chip" id="mNextArena"></div>
     </div>
     <div class="menu-bottom">
       <button class="btn btn-primary btn-xl" id="btnPlay">В БОЙ</button>
       <div class="menu-row">
         <button class="btn btn-ghost" id="btnBuild">Замок</button>
+        <button class="btn btn-ghost" id="btnForge">Кузница</button>
         <button class="btn btn-ghost" id="btnSquad">Отряд</button>
-        <button class="btn btn-ghost" id="btnArsenal">Арсенал</button>
       </div>
-      <button class="btn btn-ghost" id="btnHelp">Как играть</button>
+      <div class="menu-row">
+        <button class="btn btn-ghost" id="btnShop">Магазин</button>
+        <button class="btn btn-ghost" id="btnTournament">Турнир</button>
+        <button class="btn btn-ghost" id="btnLeaders">Лидеры</button>
+      </div>
+      <div class="menu-row">
+        <button class="btn btn-ghost" id="btnArsenal">Арсенал</button>
+        <button class="btn btn-ghost" id="btnHelp">Как играть</button>
+      </div>
+      <div class="menu-row">
+        <button class="btn btn-ghost" data-go="about">О игре</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== ABOUT (О игре) ===== -->
+  <section id="about" class="screen">
+    <div class="about-art" aria-hidden="true"></div>
+    <header class="sub-head about-head">
+      <button class="btn-back" data-go="menu" aria-label="Назад">‹</button>
+      <h2>О игре</h2>
+    </header>
+    <div class="about-body">
+      <div class="about-hero" aria-hidden="true"></div>
+      <div class="about-logo">CASTLE BUSTERS</div>
+      <h3 class="about-sub">Броулер в реальном времени</h3>
+      <div class="about-text">
+        <p>Каждый матч — дуэль двух замков: вы стреляете изнутри своей крепости, а каждый снаряд честно отламывает геометрию уровня. Стены, башни и опоры рушатся, открывая новые линии огня, поэтому две одинаковые партии почти невозможны.</p>
+        <p>Перед боем собирается состав до восьми юнитов: штурмовики проламывают фронт, бомберы вскрывают стены, поддержка лечит и держит оборону.</p>
+        <p>Победа — уничтожить всех юнитов соперника или сложить его замок в руины. Матчи короткие, но каждое решение — от угла попадания до выбора цели — влияет на исход.</p>
+        <p>Помимо дуэлей есть прокачка: улучшение юнитов и укрепление собственного замка в Кузнице (Forge), сезонные лидерборды и путь по лигам — от Бронзы до Clash Colosseum.</p>
+      </div>
     </div>
   </section>
 
@@ -70,6 +106,10 @@
           <div><span class="sw sw0"></span>Место для юнита — пустая клетка над блоком</div>
         </div>
         <p class="hint" id="buildInfo"></p>
+        <div class="legend armor">
+          <span class="res sm"><span class="ico ico-star"></span>Броня замка <b id="armorLevel">0%</b></span>
+          <button class="btn btn-ghost" id="btnArmor">Усилить броню</button>
+        </div>
         <button class="btn btn-ghost" id="btnResetCastle">Вернуть стандартный замок</button>
       </div>
     </div>
@@ -101,6 +141,72 @@
     <div id="arsenalList" class="squad-list"></div>
   </section>
 
+  <!-- ===== FORGE (Кузница) ===== -->
+  <section id="forge" class="screen">
+    <header class="sub-head">
+      <button class="btn-back" data-go="menu" aria-label="Назад">‹</button>
+      <h2>Кузница</h2>
+      <div class="res-row">
+        <div class="res sm"><span class="ico ico-gold"></span><b class="vGold">0</b></div>
+        <div class="res sm"><span class="ico ico-wood"></span><b class="vWood">0</b></div>
+      </div>
+    </header>
+    <div class="forge-castle">
+      <div class="fc-row">
+        <div class="fc-up"><span class="res sm"><span class="ico ico-star"></span>Броня</span><b id="forgeArmor">0%</b><button class="btn btn-ghost" data-a="armor">Усилить</button><span class="forge-cost"></span></div>
+        <div class="fc-up"><span class="res sm"><span class="ico ico-gold"></span>Укрепление</span><b id="forgeReinf">0/10</b><button class="btn btn-ghost" data-a="reinf">Укрепить</button><span class="forge-cost"></span></div>
+      </div>
+    </div>
+    <div id="forgeUnits" class="forge-units"></div>
+  </section>
+
+  <!-- ===== SHOP (наборы) ===== -->
+  <section id="shop" class="screen">
+    <header class="sub-head">
+      <button class="btn-back" data-go="menu" aria-label="Назад">‹</button>
+      <h2>Наборы</h2>
+      <div class="res-row">
+        <div class="res sm"><span class="ico ico-star"></span><b class="vStars">0</b></div>
+        <div class="res sm"><span class="ico ico-gold"></span><b class="vGold">0</b></div>
+      </div>
+    </header>
+    <p class="arsenal-note">Подарочные наборы открываются бесплатно (ежедневные — раз в сутки). Премиум-наборы покупаются за звёзды, которые вы зарабатываете в боях и турнирах.</p>
+    <div id="shopList" class="shop-list"></div>
+  </section>
+
+  <!-- ===== TOURNAMENT ===== -->
+  <section id="tournament" class="screen">
+    <header class="sub-head">
+      <button class="btn-back" data-go="menu" aria-label="Назад">‹</button>
+      <h2>Турнир</h2>
+      <div class="res-row">
+        <div class="res sm"><span class="ico ico-star"></span><b class="vStars">0</b></div>
+      </div>
+    </header>
+    <div class="tourney-box">
+      <div class="tourney-logo">🏆</div>
+      <h3>Соревнование замков</h3>
+      <p class="tourney-info" id="tInfo"></p>
+      <div class="tourney-best">Ваш рекорд: <b id="tBest">0 / 5</b></div>
+      <div class="menu-row">
+        <button class="btn btn-primary" id="btnTourneyStart">Начать турнир</button>
+        <button class="btn btn-ghost" id="btnTourneyExit">Выйти</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== LEADERS ===== -->
+  <section id="leaders" class="screen">
+    <header class="sub-head">
+      <button class="btn-back" data-go="menu" aria-label="Назад">‹</button>
+      <h2>Таблица лидеров</h2>
+      <div class="res-row">
+        <div class="res sm"><span class="ico ico-cup"></span><b class="vGold">0</b></div>
+      </div>
+    </header>
+    <div id="leadersList" class="leaders-list"></div>
+  </section>
+
   <!-- ===== BATTLE ===== -->
   <section id="battle" class="screen">
     <canvas id="cv"></canvas>
@@ -130,6 +236,12 @@
       <button class="tool" id="btnOverview" aria-label="Обзор поля">Обзор</button>
       <button class="tool" id="btnSound" aria-label="Звук">Звук</button>
       <button class="tool" id="btnQuit" aria-label="Сдаться">Выйти</button>
+    </div>
+    <div class="fire-modes" id="fireModes">
+      <button class="fmod" data-fm="arc" aria-label="Рогатка">Дуга</button>
+      <button class="fmod" data-fm="mortar" aria-label="Миномёт">Миномёт</button>
+      <button class="fmod" data-fm="quake" aria-label="Прямой выстрел">Прямо</button>
+      <button class="fmod auto" id="btnAutoAim" aria-label="Авто-прицел">🎯</button>
     </div>
     <button class="btn btn-primary act-btn" id="btnAction">ИСЦЕЛИТЬ</button>
     <div class="hud-weapons">
@@ -177,6 +289,7 @@
   <div class="modal" id="prepModal">
     <div class="card prep">
       <h3>Подготовка к бою</h3>
+      <p class="prep-legend">Соберите состав до 8 юнитов: штурмовики проламывают фронт, бомберы вскрывают стены, поддержка лечит и держит оборону.</p>
       <div class="prep-label">Ваш отряд</div>
       <div class="prep-slots" id="prepSlots"></div>
       <div class="prep-label">Все бойцы</div>
