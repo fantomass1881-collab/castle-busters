@@ -315,21 +315,36 @@ function drawUnitFigure(ctx, kind, side, x, y, scale = 1, opts = {}) {
   ctx.beginPath(); ctx.ellipse(0, -8, 15, 22, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
   ctx.globalAlpha = 1;
-  // тело / плащ (градиент)
-  const bodyGrad = ctx.createLinearGradient(0, -22, 0, 2);
-  bodyGrad.addColorStop(0, '#26204a'); bodyGrad.addColorStop(1, '#140d28');
+  // тело / плащ (объёмный градиент — 3D-вид)
+  const bodyGrad = ctx.createLinearGradient(0, -22, 10, 0);
+  bodyGrad.addColorStop(0, '#38315f'); bodyGrad.addColorStop(0.6, '#221a40'); bodyGrad.addColorStop(1, '#120a26');
   ctx.fillStyle = bodyGrad;
   ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(-12, -18, 0, -20); ctx.quadraticCurveTo(12, -18, 11, 0); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = u.color; ctx.lineWidth = 2; ctx.stroke();
+  // объёмный боковой блик
+  const rimGrad = ctx.createLinearGradient(-10, -18, -4, 0);
+  rimGrad.addColorStop(0, 'rgba(255,255,255,.35)'); rimGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = rimGrad;
+  ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(-12, -18, 0, -20); ctx.quadraticCurveTo(-6, -10, -7, 0); ctx.closePath(); ctx.fill();
+  // подсветка снизу по цвету класса
+  const uplight = ctx.createLinearGradient(0, 0, 0, -10);
+  uplight.addColorStop(0, u.color); uplight.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.globalAlpha = 0.35; ctx.fillStyle = uplight;
+  ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(-12, -14, 0, -17); ctx.quadraticCurveTo(12, -14, 11, 0); ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
   // плащ сзади (развивается)
   ctx.fillStyle = 'rgba(255,255,255,.06)';
   ctx.beginPath(); ctx.moveTo(-11, -2); ctx.quadraticCurveTo(-16, -8 + Math.sin(t * 5 + (opts.seed || 0)) * 2, -10, -2); ctx.closePath(); ctx.fill();
-  // голова
-  const headGrad = ctx.createLinearGradient(0, -34, 0, -16);
-  headGrad.addColorStop(0, '#f5e9ff'); headGrad.addColorStop(1, '#cbb0e2');
+  // голова (объёмный шар)
+  const headGrad = ctx.createRadialGradient(-3, -31, 1, 0, -27, 13);
+  headGrad.addColorStop(0, '#ffffff'); headGrad.addColorStop(0.45, '#f0e2fb'); headGrad.addColorStop(1, '#c3a6dc');
   ctx.fillStyle = headGrad;
   ctx.beginPath(); ctx.arc(0, -27, 9.5, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 1; ctx.stroke();
+  // нижняя тень лица (объём)
+  const faceShade = ctx.createLinearGradient(0, -24, 0, -18);
+  faceShade.addColorStop(0, 'rgba(90,60,110,.35)'); faceShade.addColorStop(1, 'rgba(90,60,110,0)');
+  ctx.fillStyle = faceShade; ctx.beginPath(); ctx.arc(0, -25, 8.5, 0.2, Math.PI - 0.2); ctx.closePath(); ctx.fill();
   // волосы (пастельные, как у героини)
   ctx.fillStyle = kind === 'fairy' ? '#d9b8ff' : kind === 'crow' ? '#2b2b45' : kind === 'sniper' ? '#f4e3a1' : kind === 'storm' ? '#a9f2ff' : '#9d93b8';
   ctx.beginPath(); ctx.arc(0, -29, 10.5, Math.PI * 1.02, Math.PI * 1.98); ctx.fill();
@@ -1360,7 +1375,7 @@ cv.addEventListener('pointerdown', (e) => {
 cv.addEventListener('pointermove', (e) => { if (!drag || e.pointerId !== drag.id) return; drag.x = e.clientX; drag.y = e.clientY; updateAim(); });
 const endDrag = (e) => {
   if (!drag || e.pointerId !== drag.id) return;
-  const aim = B.aim; drag = null; B.aim = null; $('aimRead').classList.remove('on');
+  const aim = B.aim; drag = null; B.aim = null; B.traj = null; $('aimRead').classList.remove('on');
   if (aim && aim.power >= 0.08 && B.phase === 'aim' && B.sel && B.sel.alive && B.sel.cd <= 0) {
     $('dragHint').classList.add('off');
     const w = B.armed;
@@ -1371,22 +1386,60 @@ const endDrag = (e) => {
 cv.addEventListener('pointerup', endDrag);
 cv.addEventListener('pointercancel', endDrag);
 
-function updateAim() {
-  const dx = drag.x0 - drag.x, dy = drag.y0 - drag.y;
-  const len = Math.hypot(dx, dy);
-  const full = Math.min(cw, ch) * 0.38;
-  const power = clamp(len / full, 0, 1);
-  let angle = Math.atan2(-dy, dx);
-  if (fireMode === 'mortar') { const m = mortarMod(angle, power); angle = m.angle; power = m.power; }
-  else if (fireMode === 'quake') {
-    // почти прямая: сильно снижаем гравитацию стрельбы
-    B.quakeBoost = B.quakeBoost || 0;
+// Точный расчёт траектории для снаряда с учётом режима (arc/mortar/quake)
+// Возвращает { pts, hitX, hitY, hitUnit } — точки дуги и точку падения в мировых координатах.
+function computeTrajectory(unit, angle, power, weapon, opts = {}) {
+  const def = weapon ? WEAPONS[weapon] : UNITS[unit.kind];
+  let grav = def.grav ?? 1;
+  if (fireMode === 'quake' && grav > 0.05) grav = grav * 0.28; // совпадает с launch()
+  const sp = MAX_SPEED * power * (def.speed || 1);
+  let a = angle;
+  const shots = def.shots || 1;
+  const sx = unit.x, sy = unit.y - 26;
+  const pts = [];
+  let hitX = null, hitY = null, hitUnit = null;
+  for (let i = 0; i < shots; i++) {
+    const sa = a + (shots > 1 ? (i - 1) * 0.035 : 0);
+    const ss = sp * (shots > 1 ? 1 - i * 0.03 : 1);
+    let x = sx, y = sy, vx = Math.cos(sa) * ss, vy = -Math.sin(sa) * ss;
+    let localHit = null, localUnit = null;
+    for (let t = 0; t < 400; t++) {
+      vy += GRAV * grav / 60; x += vx / 60; y += vy / 60;
+      if (y > groundY(x) || x < -300 || x > W + 300) { localHit = [x, groundY(x)]; break; }
+      if (opts.checkUnits) {
+        const foeSide = unit.side === 'me' ? 'foe' : 'me';
+        for (const u of B.units) {
+          if (!u.alive || u.side !== foeSide) continue;
+          if (Math.hypot(x - u.x, y - (u.y - 18)) < 18) { localHit = [u.x, u.y - 18]; localUnit = u; break; }
+        }
+        if (localHit) break;
+      }
+      if (t % 3 === 0) pts.push([x, y]);
+    }
+    if (localHit && !hitX) { hitX = localHit[0]; hitY = localHit[1]; hitUnit = localUnit; }
   }
-  B.aim = { angle, power };
-  let deg = Math.round((angle * 180) / Math.PI);
-  $('aPow').textContent = Math.round(power * 100) + '%';
+  return { pts, hitX, hitY, hitUnit };
+}
+
+function updateAim() {
+  const sx = drag.x0, sy = drag.y0, cx = drag.x, cy = drag.y;
+  // Переводим экранный драг (рогатку) в вектор мировых координат с учётом камеры,
+  // чтобы выстрел летел ровно туда, куда показывает игрок.
+  const p0 = screenToWorld(sx, sy), p1 = screenToWorld(cx, cy);
+  const dx = p0.x - p1.x, dy = p0.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  const fullWorld = Math.min(cw, ch) * 0.38 / B.cam.z;
+  const power = clamp(len / fullWorld, 0, 1);
+  let angle = Math.atan2(-dy, dx);
+  const eff = {};
+  if (fireMode === 'mortar') { const m = mortarMod(angle, power); angle = m.angle; eff.power = m.power; }
+  const finalPower = eff.power != null ? eff.power : power;
+  B.aim = { angle, power: finalPower };
+  const deg = Math.round((angle * 180) / Math.PI);
+  $('aPow').textContent = Math.round(finalPower * 100) + '%';
   $('aAng').textContent = deg + '°';
-  $('aimRead').classList.toggle('on', len > 6);
+  $('aimRead').classList.toggle('on', Math.hypot(drag.x - drag.x0, drag.y - drag.y0) > 6);
+  if (B.sel) B.traj = computeTrajectory(B.sel, angle, finalPower, B.armed, { checkUnits: true });
 }
 
 function fire(unit, angle, power, weapon) {
@@ -1713,15 +1766,14 @@ function drawPip(cs) {
   ctx.setTransform(dpr * pz, 0, 0, dpr * pz, dpr * (px + pw / 2 - cx * pz), dpr * (py + ph / 2 - cy * pz));
   V = { x: cx, z: pz, w: pw };
   drawWorld(false);
-  // прогноз попадания во время прицеливания
-  if (B.aim && B.sel && B.aim.power > 0.05) {
-    const def = B.turn === 'me' ? (B.armed ? WEAPONS[B.armed] : UNITS[B.sel.kind]) : (B.aiShot && B.aiShot.weapon ? WEAPONS[B.aiShot.weapon] : UNITS[B.sel.kind]);
-    const sp = MAX_SPEED * B.aim.power * (def.speed || 1);
-    const pts = [];
-    let x = B.sel.x, y = B.sel.y - 26, vx = Math.cos(B.aim.angle) * sp, vy = -Math.sin(B.aim.angle) * sp;
-    for (let i = 0; i < 400; i++) { vy += GRAV * (def.grav ?? 1) / 60; x += vx / 60; y += vy / 60; if (i % 3 === 0) pts.push([x, y]); if (y > groundY(x) || x < -200 || x > W + 200) break; }
+  // прогноз попадания во время прицеливания (точная траектория из B.traj)
+  if (B.aim && B.sel && B.traj && B.aim.power > 0.05) {
     ctx.fillStyle = '#fff';
-    for (const [qx, qy] of pts) if (Math.abs(qx - cx) < 500) { ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.arc(qx, qy, 7, 0, Math.PI * 2); ctx.fill(); }
+    for (const [qx, qy] of B.traj.pts) if (Math.abs(qx - cx) < 500) { ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.arc(qx, qy, 7, 0, Math.PI * 2); ctx.fill(); }
+    if (B.traj.hitX != null) {
+      ctx.globalAlpha = 1; ctx.strokeStyle = '#ffe9a8'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(B.traj.hitX, B.traj.hitY, 12, 0, Math.PI * 2); ctx.stroke();
+    }
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1868,20 +1920,28 @@ function drawDebris(d) {
 function drawAim() {
   if (!B.aim || !B.sel || B.aim.power < 0.02) return;
   const u = B.sel;
-  const U = B.turn === 'me' ? (B.armed ? WEAPONS[B.armed] : UNITS[u.kind]) : (B.aiShot && B.aiShot.weapon ? WEAPONS[B.aiShot.weapon] : UNITS[u.kind]);
-  const sp = MAX_SPEED * B.aim.power * (U.speed || 1);
-  let x = u.x, y = u.y - 26, vx = Math.cos(B.aim.angle) * sp, vy = -Math.sin(B.aim.angle) * sp;
-  const g = GRAV * (U.grav ?? 1);
-  const dots = 26, dtt = 0.045;
-  for (let i = 1; i <= dots; i++) {
-    const t = i * dtt;
-    const px = x + vx * t, py = y + vy * t + 0.5 * g * t * t;
-    if (py > groundY(px)) break;
-    ctx.globalAlpha = 1 - i / (dots + 2);
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(px, py, i % 5 === 0 ? 5 : 3.5, 0, Math.PI * 2); ctx.fill();
+  // Точная траектория (с учётом режима, мультиснарядов и точек падения)
+  if (B.traj) {
+    const pts = B.traj.pts;
+    for (let i = 0; i < pts.length; i++) {
+      const [px, py] = pts[i];
+      ctx.globalAlpha = 0.25 + 0.6 * (1 - i / Math.max(1, pts.length));
+      const col = i % 5 === 0 ? '#ffe9a8' : '#fff';
+      ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.arc(px, py, i % 5 === 0 ? 6 : 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    // метка точки приземления
+    if (B.traj.hitX != null) {
+      const pulse = 1 + 0.35 * Math.sin(B.t * 8);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.shadowColor = '#fff'; ctx.shadowBlur = 12;
+      ctx.setLineDash([6, 6]); ctx.lineDashOffset = -B.t * 30;
+      ctx.beginPath(); ctx.arc(B.traj.hitX, B.traj.hitY, 14 * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.beginPath(); ctx.arc(B.traj.hitX, B.traj.hitY, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+    }
   }
-  ctx.globalAlpha = 1;
   // стрелка-рогатка
   ctx.strokeStyle = 'rgba(255,138,92,.8)'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.arc(u.x, u.y - 26, 22 + 30 * B.aim.power, -B.aim.angle - 0.25, -B.aim.angle + 0.25); ctx.stroke();
